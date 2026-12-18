@@ -25,8 +25,14 @@
 <body><div class="wrap">
 <div class="row"><a class="btn" href="index.html">← Back to comparison</a><h2 style="margin:0">Video test &amp; codec info</h2></div>
 <div class="row">
+  <label>Comparison: <select id="comp"></select></label>
   <label>Clip: <select id="which"><option value="original">original</option><option value="interpolated">interpolated</option></select></label>
   <button id="go">Run test again</button>
+</div>
+
+<div class="row">
+  <label class="btn">Test a file from your computer<input type="file" id="pick" accept="video/*,.mkv" hidden></label>
+  <span style="color:#8b8b99">or drop a video anywhere on this page. Nothing is uploaded; the file is read in your browser.</span>
 </div>
 
 <video id="v" controls playsinline muted preload="auto"></video>
@@ -50,6 +56,7 @@ const log = m => { $('log').textContent += `${((performance.now() - t0) / 1000).
 
 // ---- range read (works with 206; falls back to slicing a 200) ----
 async function rng(url, s, e) {
+  if (url instanceof Blob) return new DataView(await url.slice(s, e + 1).arrayBuffer());   // local file
   const r = await fetch(url, { headers: { Range: `bytes=${s}-${e}` } });
   const buf = await r.arrayBuffer();
   return new DataView(r.status === 206 ? buf : buf.slice(s, e + 1));
@@ -246,15 +253,20 @@ const mediaErr = { 1: 'ABORTED', 2: 'NETWORK', 3: 'DECODE: corrupt file or unsup
 
 let timer, lastFrames = 0, lastT = 0, playStart = 0;
 async function run() {
+  history.replaceState(null, '', '?c=' + $('comp').value + '&v=' + $('which').value);
+  verdict('warn', 'Reading the file…');
+  const item = await findVideo($('which').value, $('comp').value);
+  if (!item) return verdict('bad', `No file found: add <code>videos/${$('comp').value}/${$('which').value}.mp4</code> (or .webm / .mkv / .mov / .m4v).`);
+  analyze(item);
+}
+
+async function analyze(item) {
   clearInterval(timer); $('log').textContent = ''; t0 = performance.now(); lastFrames = lastT = 0; S.runtimeBad = false;
-  history.replaceState(null, '', '?v=' + $('which').value);
   verdict('warn', 'Reading the file…'); $('info').innerHTML = ''; $('fix').style.display = 'none';
-  const item = await findVideo($('which').value);
-  if (!item) return verdict('bad', `No file found: add <code>videos/${$('which').value}.mp4</code> (or .webm / .mkv / .mov / .m4v).`);
   S.item = item;
   v.src = item.url; playStart = performance.now(); v.play().catch(e => log('play() rejected: ' + e.name));
   try {
-    S.info = item.ext === 'mkv' || item.ext === 'webm' ? await parseMkv(item.url) : await parseMp4(item.url, item.size);
+    S.info = item.ext === 'mkv' || item.ext === 'webm' ? await parseMkv(item.file || item.url) : await parseMp4(item.file || item.url, item.size);
     S.vs = S.info.video ? await videoSupport(S.info.video) : {};
     S.as = S.info.audio ? audioSupported(S.info.audio) : true;
     renderInfo(); renderFix();
@@ -293,9 +305,26 @@ decode rate   ${fps.toFixed(1)} fps`;
   } else verdict('warn', 'Not playing. Press play on the video itself.');
 }
 
-$('go').onclick = run; $('which').onchange = run;
-$('which').value = new URLSearchParams(location.search).get('v') === 'interpolated' ? 'interpolated' : 'original';
-run();
+let objUrl;
+function useFile(f) {
+  if (!f) return;
+  if (objUrl) URL.revokeObjectURL(objUrl);
+  objUrl = URL.createObjectURL(f);
+  history.replaceState(null, '', location.pathname);
+  analyze({ name: f.name, url: objUrl, ext: f.name.split('.').pop().toLowerCase(), size: f.size, file: f });
+}
+$('pick').onchange = e => useFile(e.target.files[0]);
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); useFile(e.dataTransfer.files[0]); });
+$('go').onclick = () => S.item && S.item.file ? useFile(S.item.file) : run();
+$('which').onchange = run; $('comp').onchange = run;
+(async () => {
+  const cs = await listComparisons(), q = new URLSearchParams(location.search);
+  $('comp').innerHTML = (cs.length ? cs : [{ id: 1 }]).map(c => `<option>${c.id}</option>`).join('');
+  if (cs.some(c => c.id === +q.get('c'))) $('comp').value = q.get('c');
+  $('which').value = q.get('v') === 'interpolated' ? 'interpolated' : 'original';
+  run();
+})();
 </script>
 </div></body>
 </html>

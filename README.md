@@ -5,15 +5,21 @@ Audio comes from the original. Hosted on GitHub Pages.
 
 ## Add your videos
 
-Commit them into `videos/` with exactly these names (extension can be mp4, webm, mkv, mov or m4v):
+One numbered folder per comparison. Each holds an `original` and an `interpolated` file
+(extension can be mp4, webm, mkv, mov or m4v):
 
 ```
-videos/original.mp4
-videos/interpolated.mp4
+videos/1/original.mp4    videos/1/interpolated.mp4
+videos/2/original.mp4    videos/2/interpolated.mp4
+videos/3/...
 ```
+
+Numbers must be consecutive starting at 1 (the page stops at the first missing folder), and a
+folder needs both files to appear. The buttons at the bottom of the page switch comparison;
+the address bar keeps `?c=<number>` so you can link straight to one.
 
 Limits: GitHub rejects files over 100 MB (use `git push`, not the web uploader, past 25 MB),
-and Pages sites should stay under 1 GB. Git LFS files are not served by Pages.
+and Pages sites should stay under 1 GB in total, so many comparisons add up. Git LFS files are not served by Pages.
 
 ## Publish
 
@@ -37,6 +43,9 @@ ends when the original ends, and the interpolated clip is cut there if it is sli
 container, video codec/profile/level, bit depth, chroma, fps, bitrate and audio codec, whether your
 browser can decode each, and live dropped-frame stats. If something's wrong it says which stream
 is the problem and gives the matching ffmpeg command (re-encode video, convert audio only, or just remux).
+
+You can also pick or drag in a clip from your computer to test it *before* adding it to the repo.
+It's read in your browser and never uploaded.
 
 H.264 / yuv420p / 8-bit with AAC audio in an `.mp4` is the safest choice everywhere.
 
