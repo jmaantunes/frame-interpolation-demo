@@ -53,11 +53,14 @@
 <script src="videos.js"></script>
 <script>
 const $ = id => document.getElementById(id);
-const a = $('a'), b = $('b');   // audio always comes from the original (a)
-let wantPlaying = false, seeking = false;
+const a = $('a'), b = $('b');   // a (original) is the master and the only audio source
+let wantPlaying = false, starting = false, scrubbing = false, token = 0;
+// Both videos always run at 1x. There is no drift correction: sync comes from
+// always starting them together from the same seeked position.
 
 const fmt = s => { s = Math.max(0, s || 0); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
-const dur = () => Math.min(a.duration || 0, b.duration || a.duration || 0);
+const dur = () => a.duration || 0;                       // loop length = original's length
+const clamp = t => Math.min(Math.max(0, t), Math.max(0, dur() - 0.001));
 
 function showMsg(html) {
   $('stage').style.display = $('controls').style.display = 'none';
@@ -79,82 +82,75 @@ async function init() {
   b.muted = true;
 }
 
-function setTime(t) {
-  t = Math.min(Math.max(0, t), Math.max(0, dur() - 0.001));
-  a.currentTime = t; b.currentTime = t;
+const once = (el, ev) => new Promise(r => el.addEventListener(ev, r, { once: true }));
+const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(r, ms))]);
+const seekTo = (v, t) => { const p = once(v, 'seeked'); v.currentTime = t; return withTimeout(p, 4000); };
+const whenReady = v => v.readyState >= 3 ? Promise.resolve() : withTimeout(once(v, 'canplay'), 15000);
+
+// The one way playback ever starts: pause both, put both at the same time,
+// wait until both can play, then call play() on both in the same tick.
+async function startTogether(t) {
+  const my = ++token;
+  starting = true;
+  a.pause(); b.pause();
+  t = clamp(t ?? a.currentTime);
+  await Promise.all([seekTo(a, t), seekTo(b, t)]);
+  await Promise.all([whenReady(a), whenReady(b)]);
+  if (my !== token || !wantPlaying) return;              // superseded by pause/seek
+  starting = false;
+  a.play().catch(() => {}); b.play().catch(() => {});
 }
-
-const ready = v => v.readyState >= 3; // HAVE_FUTURE_DATA
-const whenReady = v => ready(v) ? Promise.resolve()
-  : new Promise(r => v.addEventListener('canplay', r, { once: true }));
-const safePlay = v => v.play().catch(e => { if (e.name !== 'AbortError') console.warn(e); });
-
-async function play() {
+function play() {
   wantPlaying = true;
   $('play').textContent = '⏸ Pause';
-  // buffer both first so neither starts behind the other
-  await Promise.all([whenReady(a), whenReady(b)]);
-  if (!wantPlaying) return;
-  b.currentTime = a.currentTime;
-  await whenReady(b);
-  if (!wantPlaying) return;
-  b.playbackRate = 1;
-  await Promise.all([safePlay(a), safePlay(b)]);
+  startTogether(a.ended || a.currentTime >= dur() - 0.05 ? 0 : undefined);
 }
 function pause() {
-  wantPlaying = false;
+  wantPlaying = false; starting = false; token++;
   $('play').textContent = '▶ Play';
   a.pause(); b.pause();
 }
 const toggle = () => wantPlaying ? pause() : play();
 
-// Original is the clock master. Nudge the interpolated video's speed for small
-// drift; only hard-seek when far off (seeks cause stalls).
-let lastHardSeek = 0;
-setInterval(() => {
-  if (!wantPlaying || a.paused || b.paused || a.seeking || b.seeking) return;
-  const drift = b.currentTime - a.currentTime;      // + = b is ahead
-  const abs = Math.abs(drift);
-  if (abs > 0.5 && performance.now() - lastHardSeek > 2000) {
-    lastHardSeek = performance.now();
-    b.currentTime = a.currentTime;
-  } else if (abs > 0.04) {
-    b.playbackRate = 1 - Math.max(-0.06, Math.min(0.06, drift * 0.5));
-  } else {
-    b.playbackRate = 1;
-  }
-}, 100);
+const jump = t => {
+  t = clamp(t);
+  if (wantPlaying) startTogether(t);
+  else { token++; Promise.all([seekTo(a, t), seekTo(b, t)]); }
+};
 
-// If either stalls, hold both; resume together once both have data again.
-for (const [x, y] of [[a, b], [b, a]]) {
-  x.addEventListener('waiting', () => { if (wantPlaying) y.pause(); });
-  x.addEventListener('canplay', () => {
-    if (wantPlaying && ready(a) && ready(b) && (a.paused || b.paused)) { safePlay(a); safePlay(b); }
-  });
-}
+// If either video runs out of data, hold both and restart them together.
+[a, b].forEach(v => v.addEventListener('waiting', () => { if (wantPlaying && !starting) startTogether(); }));
+
+// The original's end is the end of the loop. The interpolated video is
+// stopped there even if it is a frame or two longer, then both restart at 0.
+a.addEventListener('ended', () => {
+  if (!wantPlaying) return;
+  if ($('loop').checked) startTogether(0); else pause();
+});
 
 a.addEventListener('timeupdate', () => {
   const d = dur();
-  if (d && !seeking) $('seek').value = (a.currentTime / d) * 1000;
+  if (d && !scrubbing) $('seek').value = (a.currentTime / d) * 1000;
   $('time').textContent = `${fmt(a.currentTime)} / ${fmt(d)}`;
-  if (a.currentTime >= d - 0.05 && wantPlaying && !$('loop').checked) pause();
 });
-function onEnd() { if ($('loop').checked && wantPlaying) { setTime(0); play(); } else pause(); }
-a.addEventListener('ended', onEnd);
-b.addEventListener('ended', () => { if (a.ended || a.paused) onEnd(); });
 
-$('seek').addEventListener('input', e => { seeking = true; setTime((e.target.value / 1000) * dur()); });
-$('seek').addEventListener('change', () => { seeking = false; });
+$('seek').addEventListener('input', e => {
+  scrubbing = true; token++; starting = false;
+  a.pause(); b.pause();
+  const t = clamp((e.target.value / 1000) * dur());
+  Promise.all([seekTo(a, t), seekTo(b, t)]);
+});
+$('seek').addEventListener('change', () => { scrubbing = false; if (wantPlaying) startTogether(); });
 $('play').onclick = toggle;
 $('vol').oninput = () => { a.volume = parseFloat($('vol').value); };
 
 document.addEventListener('keydown', e => {
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
   if (e.code === 'Space') { e.preventDefault(); toggle(); }
-  else if (e.code === 'ArrowLeft')  setTime(a.currentTime - 5);
-  else if (e.code === 'ArrowRight') setTime(a.currentTime + 5);
-  else if (e.code === 'Comma')  { pause(); setTime(a.currentTime - 1/24); }
-  else if (e.code === 'Period') { pause(); setTime(a.currentTime + 1/24); }
+  else if (e.code === 'ArrowLeft')  jump(a.currentTime - 5);
+  else if (e.code === 'ArrowRight') jump(a.currentTime + 5);
+  else if (e.code === 'Comma')  { pause(); jump(a.currentTime - 1/24); }
+  else if (e.code === 'Period') { pause(); jump(a.currentTime + 1/24); }
 });
 
 init();

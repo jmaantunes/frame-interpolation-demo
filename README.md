@@ -24,6 +24,13 @@ Repo → Settings → Pages → Deploy from a branch → `main` / `(root)`. The 
 
 Space play/pause, ← / → seek 5s, `,` / `.` step one frame. Loop checkbox, volume slider.
 
+## How sync works
+
+Both clips always play at 1x with no speed changes and no drift correction. Every start
+(play, resume, seek, loop restart) pauses both, seeks both to the same time, waits until both
+can play, then calls `play()` on both in the same tick. The original is the master: the loop
+ends when the original ends, and the interpolated clip is cut there if it is slightly longer.
+
 ## Video test & codec info
 
 `test.html` (linked from the main page) opens either clip on its own and reads the file to report
