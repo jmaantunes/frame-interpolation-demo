@@ -256,7 +256,7 @@ async function run() {
   history.replaceState(null, '', '?c=' + $('comp').value + '&v=' + $('which').value);
   verdict('warn', 'Reading the file…');
   const item = await findVideo($('which').value, $('comp').value);
-  if (!item) return verdict('bad', `No file found: add <code>videos/${$('comp').value}/${$('which').value}.mp4</code> (or .webm / .mkv / .mov / .m4v).`);
+  if (!item) return verdict('bad', `No ${$('which').value} file found in <code>videos/${$('comp').value}/</code>. Add <code>${$('which').value}.&lt;ext&gt;</code> there (.mp4, .webm, .mkv, .mov or .m4v), or test a file from your computer above.`);
   analyze(item);
 }
 

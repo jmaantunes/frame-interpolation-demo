@@ -21,10 +21,14 @@
   button, .btn { background:#2a2a33; color:var(--fg); border:0; border-radius:6px; padding:6px 12px;
            cursor:pointer; font:inherit; text-decoration:none; }
   button:hover, .btn:hover { background:#34343f; }
+  button.on { background:var(--accent); color:#111; font-weight:600; }
+  .picker { background:var(--panel); border-top:1px solid #2a2a33; padding:8px 14px; display:flex;
+            flex-wrap:wrap; gap:8px; align-items:center; color:var(--muted); }
   #seek { flex:1 1 300px; accent-color:var(--accent); }
   .group { display:flex; gap:6px; align-items:center; color:var(--muted); }
   #time { font-variant-numeric:tabular-nums; min-width:110px; color:var(--muted); }
-  #msg { padding:40px; text-align:center; color:var(--muted); display:none; }
+  button:disabled, input:disabled { opacity:.4; cursor:not-allowed; }
+  #msg { flex:1; padding:40px; text-align:center; color:var(--muted); display:none; }
   #msg code { background:#2a2a33; padding:2px 6px; border-radius:4px; color:var(--fg); }
   @media (max-width:800px){ .stage{grid-template-columns:1fr;} }
 </style>
@@ -47,8 +51,10 @@
     <input type="range" id="vol" min="0" max="1" step="0.01" value="1" style="width:80px;accent-color:var(--accent)">
   </label>
   <label class="group"><input type="checkbox" id="loop" checked> Loop</label>
-  <a class="btn" href="test.html" title="Check codec, decoding and dropped frames for a clip">Video test &amp; codec info</a>
+  <a class="btn" id="testlink" href="test.html" title="Check codec, decoding and dropped frames for a clip">Video test &amp; codec info</a>
 </div>
+
+<div class="picker" id="picker"><span>Comparison</span></div>
 
 <script src="videos.js"></script>
 <script>
@@ -63,23 +69,53 @@ const dur = () => a.duration || 0;                       // loop length = origin
 const clamp = t => Math.min(Math.max(0, t), Math.max(0, dur() - 0.001));
 
 function showMsg(html) {
-  $('stage').style.display = $('controls').style.display = 'none';
+  $('stage').style.display = $('picker').style.display = 'none';
+  document.querySelectorAll('#controls button, #controls input').forEach(x => x.disabled = true);
   $('msg').style.display = 'block';
   $('msg').innerHTML = html;
 }
 
+let comps = [];
 async function init() {
-  const [o, i] = await Promise.all([findVideo('original'), findVideo('interpolated')]);
-  if (!o || !i) {
-    const missing = [!o && 'videos/original.mp4', !i && 'videos/interpolated.mp4'].filter(Boolean);
-    return showMsg(`Couldn't find ${missing.map(m => `<code>${m}</code>`).join(' and ')}.<br><br>
-      Add the file(s) to the <code>videos/</code> folder (.mp4, .webm, .mkv, .mov or .m4v) and reload.
-      If you opened this page as a local file, serve it over http instead.`);
+  if (location.protocol === 'file:') {
+    return showMsg(`This page was opened as a local file, so it can't look for your videos.<br>
+      Open it from your GitHub Pages address, or serve the folder over http.`);
   }
-  a.src = o.url; $('aname').textContent = o.name;
-  b.src = i.url; $('bname').textContent = i.name;
+  const all = await listComparisons();
+  comps = all.filter(c => c.o && c.i);
+  const partial = all.filter(c => !(c.o && c.i)).map(c => `#${c.id} is missing its ${c.o ? 'interpolated' : 'original'} file`);
+  if (!comps.length) {
+    return showMsg(`No videos found.<br><br>
+      Put each pair in a numbered folder: <code>videos/1/original.&lt;ext&gt;</code> and
+      <code>videos/1/interpolated.&lt;ext&gt;</code>, then <code>videos/2/…</code> and so on.<br>
+      Supported: .mp4 .webm .mkv .mov .m4v. Folder numbers must be consecutive from 1.` +
+      (partial.length ? `<br><br>Incomplete: ${partial.join('; ')}.` : ''));
+  }
+  comps.forEach(c => {
+    const btn = document.createElement('button');
+    btn.textContent = c.id; btn.dataset.id = c.id; btn.onclick = () => select(c.id);
+    $('picker').appendChild(btn);
+  });
+  if (partial.length) {
+    const s = document.createElement('span'); s.textContent = 'Skipped: ' + partial.join('; ');
+    $('picker').appendChild(s);
+  }
+  if (comps.length < 2 && !partial.length) $('picker').style.display = 'none';
   a.volume = parseFloat($('vol').value);
   b.muted = true;
+  const want = +new URLSearchParams(location.search).get('c');
+  select(comps.some(c => c.id === want) ? want : comps[0].id);
+}
+
+function select(id) {
+  const c = comps.find(x => x.id === id);
+  pause();                                   // stops both and cancels any pending start
+  $('seek').value = 0; $('time').textContent = '0:00 / 0:00';
+  a.src = c.o.url; $('aname').textContent = c.o.name;
+  b.src = c.i.url; $('bname').textContent = c.i.name;
+  document.querySelectorAll('#picker button').forEach(x => x.classList.toggle('on', +x.dataset.id === id));
+  $('testlink').href = `test.html?c=${id}`;
+  history.replaceState(null, '', `?c=${id}`);
 }
 
 const once = (el, ev) => new Promise(r => el.addEventListener(ev, r, { once: true }));
@@ -145,6 +181,7 @@ $('play').onclick = toggle;
 $('vol').oninput = () => { a.volume = parseFloat($('vol').value); };
 
 document.addEventListener('keydown', e => {
+  if (!comps.length) return;
   if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
   if (e.code === 'Space') { e.preventDefault(); toggle(); }
   else if (e.code === 'ArrowLeft')  jump(a.currentTime - 5);
