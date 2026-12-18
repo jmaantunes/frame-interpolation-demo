@@ -56,7 +56,7 @@
 
 <div class="picker" id="picker"><span>Comparison</span></div>
 
-<script src="videos.js"></script>
+<script src="videos.js?v=3"></script>
 <script>
 const $ = id => document.getElementById(id);
 const a = $('a'), b = $('b');   // a (original) is the master and the only audio source
@@ -77,6 +77,11 @@ function showMsg(html) {
 
 let comps = [];
 async function init() {
+  if (typeof listComparisons === 'undefined') {
+    return showMsg(`Couldn't load <code>videos.js</code>: the server returned an error or the file is missing.<br>
+      Reload in a minute (a deploy may still be running). If it keeps failing, check that <code>videos.js</code>
+      is in the repo root next to <code>index.html</code>.`);
+  }
   if (location.protocol === 'file:') {
     return showMsg(`This page was opened as a local file, so it can't look for your videos.<br>
       Open it from your GitHub Pages address, or serve the folder over http.`);
@@ -190,7 +195,7 @@ document.addEventListener('keydown', e => {
   else if (e.code === 'Period') { pause(); jump(a.currentTime + 1/24); }
 });
 
-init();
+init().catch(e => showMsg(`Something went wrong while looking for videos: ${e.message}`));
 </script>
 </body>
 </html>

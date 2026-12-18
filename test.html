@@ -45,7 +45,7 @@
 <pre id="stats">-</pre>
 <details><summary>Event log</summary><pre id="log"></pre></details>
 
-<script src="videos.js"></script>
+<script src="videos.js?v=3"></script>
 <script>
 const $ = id => document.getElementById(id), v = $('v');
 const pad = n => String(n).padStart(2, '0');
@@ -319,6 +319,7 @@ addEventListener('drop', e => { e.preventDefault(); useFile(e.dataTransfer.files
 $('go').onclick = () => S.item && S.item.file ? useFile(S.item.file) : run();
 $('which').onchange = run; $('comp').onchange = run;
 (async () => {
+  if (typeof listComparisons === 'undefined') return verdict('bad', "Couldn't load <code>videos.js</code> (server error or file missing). Reload in a minute; you can still test a file from your computer.");
   const cs = await listComparisons(), q = new URLSearchParams(location.search);
   $('comp').innerHTML = (cs.length ? cs : [{ id: 1 }]).map(c => `<option>${c.id}</option>`).join('');
   if (cs.some(c => c.id === +q.get('c'))) $('comp').value = q.get('c');
