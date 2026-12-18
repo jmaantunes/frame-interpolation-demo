@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Original vs Interpolated</title>
+<style>
+  :root { --bg:#0f0f12; --panel:#1a1a20; --fg:#e8e8ee; --muted:#8b8b99; --accent:#ff7a9c; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:14px/1.4 system-ui,sans-serif;
+         min-height:100vh; display:flex; flex-direction:column; }
+  .stage { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:6px; min-height:0; }
+  .pane { position:relative; background:#000; border-radius:6px; overflow:hidden;
+          display:flex; align-items:center; justify-content:center; }
+  video { width:100%; max-height:calc(100vh - 110px); display:block; background:#000; }
+  .label { position:absolute; top:8px; left:8px; background:rgba(0,0,0,.65); padding:3px 9px;
+           border-radius:4px; font-weight:600; font-size:13px; pointer-events:none; }
+  .label small { color:var(--muted); font-weight:400; margin-left:6px; }
+  .controls { background:var(--panel); padding:10px 14px; display:flex; flex-wrap:wrap;
+              gap:12px 18px; align-items:center; }
+  button, .btn { background:#2a2a33; color:var(--fg); border:0; border-radius:6px; padding:6px 12px;
+           cursor:pointer; font:inherit; text-decoration:none; }
+  button:hover, .btn:hover { background:#34343f; }
+  #seek { flex:1 1 300px; accent-color:var(--accent); }
+  .group { display:flex; gap:6px; align-items:center; color:var(--muted); }
+  #time { font-variant-numeric:tabular-nums; min-width:110px; color:var(--muted); }
+  #msg { padding:40px; text-align:center; color:var(--muted); display:none; }
+  #msg code { background:#2a2a33; padding:2px 6px; border-radius:4px; color:var(--fg); }
+  @media (max-width:800px){ .stage{grid-template-columns:1fr;} }
+</style>
+</head>
+<body>
+<div id="msg"></div>
+
+<div class="stage" id="stage">
+  <div class="pane"><video id="a" playsinline preload="auto"></video>
+    <div class="label">Original <small id="aname"></small></div></div>
+  <div class="pane"><video id="b" playsinline preload="auto" muted></video>
+    <div class="label">Interpolated <small id="bname"></small></div></div>
+</div>
+
+<div class="controls" id="controls">
+  <button id="play">▶ Play</button>
+  <input type="range" id="seek" min="0" max="1000" value="0">
+  <span id="time">0:00 / 0:00</span>
+  <label class="group">Volume
+    <input type="range" id="vol" min="0" max="1" step="0.01" value="1" style="width:80px;accent-color:var(--accent)">
+  </label>
+  <label class="group"><input type="checkbox" id="loop" checked> Loop</label>
+  <a class="btn" href="test.html" title="Check codec, decoding and dropped frames for a clip">Video test &amp; codec info</a>
+</div>
+
+<script src="videos.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const a = $('a'), b = $('b');   // audio always comes from the original (a)
+let wantPlaying = false, seeking = false;
+
+const fmt = s => { s = Math.max(0, s || 0); return `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`; };
+const dur = () => Math.min(a.duration || 0, b.duration || a.duration || 0);
+
+function showMsg(html) {
+  $('stage').style.display = $('controls').style.display = 'none';
+  $('msg').style.display = 'block';
+  $('msg').innerHTML = html;
+}
+
+async function init() {
+  const [o, i] = await Promise.all([findVideo('original'), findVideo('interpolated')]);
+  if (!o || !i) {
+    const missing = [!o && 'videos/original.mp4', !i && 'videos/interpolated.mp4'].filter(Boolean);
+    return showMsg(`Couldn't find ${missing.map(m => `<code>${m}</code>`).join(' and ')}.<br><br>
+      Add the file(s) to the <code>videos/</code> folder (.mp4, .webm, .mkv, .mov or .m4v) and reload.
+      If you opened this page as a local file, serve it over http instead.`);
+  }
+  a.src = o.url; $('aname').textContent = o.name;
+  b.src = i.url; $('bname').textContent = i.name;
+  a.volume = parseFloat($('vol').value);
+  b.muted = true;
+}
+
+function setTime(t) {
+  t = Math.min(Math.max(0, t), Math.max(0, dur() - 0.001));
+  a.currentTime = t; b.currentTime = t;
+}
+
+const ready = v => v.readyState >= 3; // HAVE_FUTURE_DATA
+const whenReady = v => ready(v) ? Promise.resolve()
+  : new Promise(r => v.addEventListener('canplay', r, { once: true }));
+const safePlay = v => v.play().catch(e => { if (e.name !== 'AbortError') console.warn(e); });
+
+async function play() {
+  wantPlaying = true;
+  $('play').textContent = '⏸ Pause';
+  // buffer both first so neither starts behind the other
+  await Promise.all([whenReady(a), whenReady(b)]);
+  if (!wantPlaying) return;
+  b.currentTime = a.currentTime;
+  await whenReady(b);
+  if (!wantPlaying) return;
+  b.playbackRate = 1;
+  await Promise.all([safePlay(a), safePlay(b)]);
+}
+function pause() {
+  wantPlaying = false;
+  $('play').textContent = '▶ Play';
+  a.pause(); b.pause();
+}
+const toggle = () => wantPlaying ? pause() : play();
+
+// Original is the clock master. Nudge the interpolated video's speed for small
+// drift; only hard-seek when far off (seeks cause stalls).
+let lastHardSeek = 0;
+setInterval(() => {
+  if (!wantPlaying || a.paused || b.paused || a.seeking || b.seeking) return;
+  const drift = b.currentTime - a.currentTime;      // + = b is ahead
+  const abs = Math.abs(drift);
+  if (abs > 0.5 && performance.now() - lastHardSeek > 2000) {
+    lastHardSeek = performance.now();
+    b.currentTime = a.currentTime;
+  } else if (abs > 0.04) {
+    b.playbackRate = 1 - Math.max(-0.06, Math.min(0.06, drift * 0.5));
+  } else {
+    b.playbackRate = 1;
+  }
+}, 100);
+
+// If either stalls, hold both; resume together once both have data again.
+for (const [x, y] of [[a, b], [b, a]]) {
+  x.addEventListener('waiting', () => { if (wantPlaying) y.pause(); });
+  x.addEventListener('canplay', () => {
+    if (wantPlaying && ready(a) && ready(b) && (a.paused || b.paused)) { safePlay(a); safePlay(b); }
+  });
+}
+
+a.addEventListener('timeupdate', () => {
+  const d = dur();
+  if (d && !seeking) $('seek').value = (a.currentTime / d) * 1000;
+  $('time').textContent = `${fmt(a.currentTime)} / ${fmt(d)}`;
+  if (a.currentTime >= d - 0.05 && wantPlaying && !$('loop').checked) pause();
+});
+function onEnd() { if ($('loop').checked && wantPlaying) { setTime(0); play(); } else pause(); }
+a.addEventListener('ended', onEnd);
+b.addEventListener('ended', () => { if (a.ended || a.paused) onEnd(); });
+
+$('seek').addEventListener('input', e => { seeking = true; setTime((e.target.value / 1000) * dur()); });
+$('seek').addEventListener('change', () => { seeking = false; });
+$('play').onclick = toggle;
+$('vol').oninput = () => { a.volume = parseFloat($('vol').value); };
+
+document.addEventListener('keydown', e => {
+  if (e.target.tagName === 'INPUT' && e.target.type !== 'range') return;
+  if (e.code === 'Space') { e.preventDefault(); toggle(); }
+  else if (e.code === 'ArrowLeft')  setTime(a.currentTime - 5);
+  else if (e.code === 'ArrowRight') setTime(a.currentTime + 5);
+  else if (e.code === 'Comma')  { pause(); setTime(a.currentTime - 1/24); }
+  else if (e.code === 'Period') { pause(); setTime(a.currentTime + 1/24); }
+});
+
+init();
+</script>
+</body>
+</html>

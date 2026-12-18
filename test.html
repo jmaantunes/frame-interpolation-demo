@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Video test & codec info</title>
+<style>
+  body { margin:0; padding:16px; background:#0f0f12; color:#e8e8ee; font:14px/1.5 system-ui,sans-serif; }
+  .wrap { max-width:960px; margin:0 auto; }
+  video { width:100%; background:#000; display:block; border-radius:6px; }
+  .row { display:flex; gap:12px; align-items:center; margin:12px 0; flex-wrap:wrap; }
+  button, select, .btn { background:#2a2a33; color:#e8e8ee; border:0; border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; text-decoration:none; }
+  .box { padding:12px 14px; border-radius:6px; margin:12px 0; background:#1a1a20; }
+  .ok { background:#16351f; } .bad { background:#40181f; } .warn { background:#40361a; }
+  table { width:100%; border-collapse:collapse; } td { padding:4px 8px; vertical-align:top; border-top:1px solid #2a2a33; }
+  td:first-child { color:#8b8b99; width:150px; white-space:nowrap; }
+  .y { color:#6fdc8c; } .n { color:#ff8a98; } .w { color:#f0c75e; }
+  pre { background:#1a1a20; padding:10px; border-radius:6px; overflow:auto; font-size:12px; margin:8px 0; }
+  code { background:#2a2a33; padding:1px 5px; border-radius:4px; }
+  pre code { background:none; padding:0; }
+  ul { margin:6px 0; padding-left:20px; } h3 { margin:20px 0 6px; }
+  details pre { max-height:240px; }
+</style>
+</head>
+<body><div class="wrap">
+<div class="row"><a class="btn" href="index.html">← Back to comparison</a><h2 style="margin:0">Video test &amp; codec info</h2></div>
+<div class="row">
+  <label>Clip: <select id="which"><option value="original">original</option><option value="interpolated">interpolated</option></select></label>
+  <button id="go">Run test again</button>
+</div>
+
+<video id="v" controls playsinline muted preload="auto"></video>
+<div id="verdict" class="box">Loading…</div>
+<div id="fix" class="box" style="display:none"></div>
+
+<h3>What's inside the file</h3>
+<div class="box"><table id="info"><tr><td>…</td><td></td></tr></table></div>
+<h3>Live playback</h3>
+<pre id="stats">-</pre>
+<details><summary>Event log</summary><pre id="log"></pre></details>
+
+<script src="videos.js"></script>
+<script>
+const $ = id => document.getElementById(id), v = $('v');
+const pad = n => String(n).padStart(2, '0');
+const hex = n => n.toString(16).toUpperCase().padStart(2, '0');
+const str = (dv, p, n) => String.fromCharCode(...new Uint8Array(dv.buffer, dv.byteOffset + p, n));
+let t0 = 0;
+const log = m => { $('log').textContent += `${((performance.now() - t0) / 1000).toFixed(2)}s  ${m}\n`; };
+
+// ---- range read (works with 206; falls back to slicing a 200) ----
+async function rng(url, s, e) {
+  const r = await fetch(url, { headers: { Range: `bytes=${s}-${e}` } });
+  const buf = await r.arrayBuffer();
+  return new DataView(r.status === 206 ? buf : buf.slice(s, e + 1));
+}
+
+// ---- codec config boxes (shared by MP4 and Matroska CodecPrivate) ----
+function cfg(dv, t, s) {
+  const u = i => dv.getUint8(s + i);
+  if (t === 'avcC') {
+    const pr = u(1); let p = s + 6, n = u(5) & 31;
+    while (n--) p += 2 + dv.getUint16(p);
+    n = dv.getUint8(p++); while (n--) p += 2 + dv.getUint16(p);
+    const hi = [100, 110, 122, 244, 44].includes(pr);
+    return { codec: 'H.264 (AVC)', profile: { 66: 'Baseline', 77: 'Main', 88: 'Extended', 100: 'High', 110: 'High 10', 122: 'High 4:2:2', 244: 'High 4:4:4' }[pr] || pr,
+      level: (u(3) / 10).toFixed(1), depth: hi ? (dv.getUint8(p + 1) & 7) + 8 : 8, chroma: hi ? dv.getUint8(p) & 3 : 1,
+      cstr: `avc1.${hex(pr)}${hex(u(2))}${hex(u(3))}` };
+  }
+  if (t === 'hvcC') {
+    const b = u(1), pr = b & 31, cp = dv.getUint32(s + 2); let r = 0;
+    for (let i = 0; i < 32; i++) r |= ((cp >>> i) & 1) << (31 - i);
+    return { codec: 'HEVC (H.265)', profile: { 1: 'Main', 2: 'Main 10', 3: 'Main Still' }[pr] || pr, level: (u(12) / 30).toFixed(1),
+      depth: (u(17) & 7) + 8, chroma: u(16) & 3, cstr: `hvc1.${pr}.${(r >>> 0).toString(16)}.${b & 32 ? 'H' : 'L'}${u(12)}.B0` };
+  }
+  if (t === 'av1C') {
+    const pr = u(1) >> 5, lv = u(1) & 31, f = u(2), d = f & 0x20 ? 12 : f & 0x40 ? 10 : 8;
+    const sx = f & 8, sy = f & 4;
+    return { codec: 'AV1', profile: ['Main', 'High', 'Professional'][pr], level: lv, depth: d, chroma: f & 0x10 ? 0 : sx && sy ? 1 : sx ? 2 : 3,
+      cstr: `av01.${pr}.${pad(lv)}${f & 0x80 ? 'H' : 'M'}.${pad(d)}` };
+  }
+  if (t === 'vpcC') {
+    const pr = u(4), lv = u(5), d = u(6) >> 4, c = (u(6) >> 1) & 7;
+    return { codec: 'VP9', profile: pr, level: lv, depth: d, chroma: c < 2 ? 1 : c === 2 ? 2 : 3, cstr: `vp09.${pad(pr)}.${pad(lv)}.${pad(d)}` };
+  }
+}
+
+// ---- audio codec table: [name, codec string]; keys are MP4 fourccs / Matroska ids ----
+const AUD = {};
+[['AAC', 'mp4a.40.2', 'mp4a', 'A_AAC'], ['AC-3 (Dolby Digital)', 'ac-3', 'ac-3', 'A_AC3'], ['E-AC-3 (Dolby Digital Plus)', 'ec-3', 'ec-3', 'A_EAC3'],
+ ['Opus', 'opus', 'Opus', 'A_OPUS'], ['Vorbis', 'vorbis', 0, 'A_VORBIS'], ['FLAC', 'flac', 'fLaC', 'A_FLAC'], ['DTS', null, 0, 'A_DTS'],
+ ['TrueHD', null, 0, 'A_TRUEHD'], ['MP3', 'mp3', '.mp3', 'A_MPEG/L3']].forEach(([n, c, ...ks]) => ks.forEach(k => k && (AUD[k] = [n, c])));
+const audioInfo = k => { const [name, cstr] = AUD[k] || [k, null]; return { name, cstr }; };
+
+// ---- MP4 / MOV ----
+function boxes(dv, s = 0, e = dv.byteLength) {
+  const out = [];
+  while (s + 8 <= e) {
+    let sz = dv.getUint32(s), h = 8; const t = str(dv, s + 4, 4);
+    if (sz === 1) { sz = Number(dv.getBigUint64(s + 8)); h = 16; } else if (!sz) sz = e - s;
+    if (sz < h) break;
+    out.push({ t, s: s + h, e: Math.min(s + sz, e) }); s += sz;
+  }
+  return out;
+}
+const sub = (dv, p, t) => p && boxes(dv, p.s, p.e).find(b => b.t === t);
+const path = (dv, p, ...ts) => ts.reduce((b, t) => sub(dv, b, t), p);
+
+async function parseMp4(url, size) {
+  let p = 0, moov;
+  while (p < size) {
+    const h = await rng(url, p, p + 15); let sz = h.getUint32(0);
+    if (sz === 1) sz = Number(h.getBigUint64(8)); else if (!sz) sz = size - p;
+    if (str(h, 4, 4) === 'moov') { moov = await rng(url, p, p + sz - 1); break; }
+    p += sz;
+  }
+  if (!moov) throw Error('no moov box (file is truncated or not a normal MP4)');
+  const top = boxes(moov)[0], res = { container: 'MP4 / MOV' };
+  for (const tk of boxes(moov, top.s, top.e).filter(b => b.t === 'trak')) {
+    const kind = str(moov, path(moov, tk, 'mdia', 'hdlr').s + 8, 4);
+    const en = path(moov, tk, 'mdia', 'minf', 'stbl', 'stsd').s + 8, type = str(moov, en + 4, 4);
+    if (kind === 'vide') {
+      const kids = boxes(moov, en + 86, en + moov.getUint32(en));
+      const c = kids.find(k => ['avcC', 'hvcC', 'av1C', 'vpcC'].includes(k.t));
+      res.video = { fourcc: type, w: moov.getUint16(en + 32), h: moov.getUint16(en + 34), ...(c ? cfg(moov, c.t, c.s) : { codec: type }) };
+      const md = path(moov, tk, 'mdia', 'mdhd'), v1 = moov.getUint8(md.s) === 1;
+      const ts = moov.getUint32(md.s + (v1 ? 20 : 12)), du = v1 ? Number(moov.getBigUint64(md.s + 24)) : moov.getUint32(md.s + 16);
+      const st = path(moov, tk, 'mdia', 'minf', 'stbl', 'stts'); let fr = 0;
+      for (let i = 0, n = moov.getUint32(st.s + 4); i < n; i++) fr += moov.getUint32(st.s + 8 + i * 8);
+      res.video.fps = fr * ts / du; res.duration = du / ts;
+    } else if (kind === 'soun' && !res.audio) res.audio = { fourcc: type, ...audioInfo(type) };
+  }
+  return res;
+}
+
+// ---- Matroska / WebM (reads the first 2 MB, where Tracks live) ----
+async function parseMkv(url) {
+  const dv0 = await rng(url, 0, 2097151), u = new Uint8Array(dv0.buffer), tracks = []; let cur;
+  const vint = (p, keep) => {
+    let l = 1, m = 128; while (l < 8 && !(u[p] & m)) { l++; m >>= 1; }
+    let v = keep ? u[p] : u[p] & (m - 1), ones = (u[p] & (m - 1)) === m - 1;
+    for (let i = 1; i < l; i++) { v = v * 256 + u[p + i]; ones = ones && u[p + i] === 255; }
+    return { v, l, unk: ones };
+  };
+  const walk = (s, e) => {
+    while (s < e) {
+      const id = vint(s, 1), sz = vint(s + id.l), d = s + id.l + sz.l, end = sz.unk ? e : Math.min(d + sz.v, e);
+      if ([0x18538067, 0x1654AE6B, 0xE0, 0x55B0].includes(id.v)) walk(d, end);
+      else if (id.v === 0xAE) { cur = {}; tracks.push(cur); walk(d, end); }
+      else if (cur) {
+        const n = () => { let x = 0; for (let i = d; i < end; i++) x = x * 256 + u[i]; return x; };
+        if (id.v === 0x83) cur.type = n(); else if (id.v === 0x86) cur.id = new TextDecoder().decode(u.subarray(d, end));
+        else if (id.v === 0xB0) cur.w = n(); else if (id.v === 0xBA) cur.h = n(); else if (id.v === 0x55B2) cur.depth = n();
+        else if (id.v === 0x23E383) cur.fps = 1e9 / n(); else if (id.v === 0x63A2) cur.priv = d;
+      }
+      s = end;
+    }
+  };
+  walk(0, u.length);
+  const vt = tracks.find(t => t.type === 1), at = tracks.find(t => t.type === 2), res = { container: 'Matroska / WebM' };
+  if (vt) {
+    const priv = { 'V_MPEG4/ISO/AVC': 'avcC', 'V_MPEGH/ISO/HEVC': 'hvcC', 'V_AV1': 'av1C' }[vt.id];
+    const d = vt.depth || 8;
+    const base = priv && vt.priv ? cfg(dv0, priv, vt.priv)
+      : vt.id === 'V_VP9' ? { codec: 'VP9', depth: d, chroma: 1, cstr: `vp09.00.10.${pad(d)}` } : { codec: vt.id, depth: d, chroma: 1 };
+    res.video = { w: vt.w, h: vt.h, fps: vt.fps, ...base };
+  }
+  if (at) res.audio = { fourcc: at.id, ...audioInfo(at.id) };
+  return res;
+}
+
+// ---- browser support ----
+async function videoSupport(vi) {
+  if (!vi.cstr) return { supported: null };
+  const mime = /^vp0?[89]/.test(vi.cstr) ? 'video/webm' : 'video/mp4';
+  try {
+    const r = await navigator.mediaCapabilities.decodingInfo({ type: 'file',
+      video: { contentType: `${mime}; codecs="${vi.cstr}"`, width: vi.w || 1920, height: vi.h || 1080, bitrate: 8e6, framerate: vi.fps || 24 } });
+    return { supported: r.supported, smooth: r.smooth, efficient: r.powerEfficient };
+  } catch (e) {
+    return { supported: !!v.canPlayType(`${mime}; codecs="${vi.cstr}"`) || null };
+  }
+}
+const audioSupported = ai => !!ai.cstr && !!(v.canPlayType(`audio/mp4; codecs="${ai.cstr}"`) || v.canPlayType(`audio/webm; codecs="${ai.cstr}"`));
+
+// ---- diagnosis ----
+const S = { runtimeBad: false };
+const CH = ['monochrome', '4:2:0', '4:2:2', '4:4:4'];
+function renderFix() {
+  const { info, item, vs, as } = S; if (!info) return;
+  const vi = info.video || {}, issues = [];
+  const tenBit = vi.depth > 8, oddChroma = vi.chroma > 1;
+  if (vs.supported === false) issues.push(`This browser says it can't decode <code>${vi.cstr}</code>.`);
+  if (tenBit) issues.push(`${vi.depth}-bit video. Most browsers can't decode 10-bit H.264, and many can't do 10-bit HEVC. This is the usual culprit with anime encodes.`);
+  if (oddChroma) issues.push(`${CH[vi.chroma]} chroma. Browsers expect 4:2:0.`);
+  if (/HEVC/.test(vi.codec || '') && vs.supported !== true) issues.push('HEVC only plays in Safari and in Chrome/Edge with a supported GPU; not in Firefox.');
+  if (info.audio && !as) issues.push(`Audio is ${info.audio.name}, which this browser can't play.`);
+  const videoBad = vs.supported === false || (vi.codec || '').startsWith('H.264') && tenBit || oddChroma || S.runtimeBad;
+  const audioBad = info.audio && !as;
+  const containerBad = !['mp4', 'webm', 'm4v'].includes(item.ext);
+  const stem = item.name.replace(/\.[^.]+$/, '');
+  let fix = '', note = '';
+  if (videoBad) {
+    note = 'The <b>video stream</b> is the problem, so just remuxing to MP4 will not help. It has to be re-encoded:';
+    fix = `ffmpeg -i "${item.name}" -c:v libx264 -pix_fmt yuv420p -crf 18 -preset slow -c:a aac "${stem}.mp4"`;
+  } else if (audioBad) {
+    note = 'The video is fine; only the <b>audio</b> needs converting. The video is copied untouched (fast, lossless):';
+    fix = `ffmpeg -i "${item.name}" -c:v copy -c:a aac "${stem}.mp4"`;
+  } else if (containerBad) {
+    note = `The codecs are fine; only the <b>${info.container} container</b> is unusual. Remux without re-encoding:`;
+    fix = `ffmpeg -i "${item.name}" -c copy "${stem}.mp4"`;
+  }
+  const f = $('fix');
+  f.style.display = 'block'; f.className = 'box ' + (fix ? 'bad' : 'ok');
+  f.innerHTML = `<b>${fix ? 'What to do' : 'No conversion needed'}</b>` +
+    (issues.length ? `<ul>${issues.map(i => `<li>${i}</li>`).join('')}</ul>` : '') +
+    (fix ? `<div>${note}</div><pre><code>${fix}</code></pre><div style="color:#8b8b99">Don't pass <code>-r</code>: keep the original frame rate (important for the interpolated clip).</div>`
+         : '<div>Codec, profile and audio are all browser-friendly. Any remaining problem is runtime (see below).</div>');
+}
+
+function renderInfo() {
+  const { info, item, vs, as } = S, vi = info.video, ai = info.audio;
+  const tag = (ok, yes, no, unk = 'unknown') => ok === true ? `<span class="y">${yes}</span>` : ok === false ? `<span class="n">${no}</span>` : `<span class="w">${unk}</span>`;
+  const rows = [
+    ['File', `${item.name} (${(item.size / 1048576).toFixed(1)} MB)`],
+    ['Container', info.container],
+  ];
+  if (vi) {
+    rows.push(['Video codec', `<b>${vi.codec}</b>${vi.profile ? ` · ${vi.profile}` : ''}${vi.level ? ` @ L${vi.level}` : ''}${vi.cstr ? ` <code>${vi.cstr}</code>` : ''}`],
+      ['Bit depth / chroma', `${vi.depth ?? '?'}-bit · ${CH[vi.chroma] ?? '?'} ${vi.depth > 8 || vi.chroma > 1 ? '<span class="n">(poorly supported in browsers)</span>' : ''}`],
+      ['Resolution / fps', `${vi.w}×${vi.h} · ${vi.fps ? vi.fps.toFixed(3) + ' fps' : '?'}`],
+      ['Browser can decode', `${tag(vs.supported, 'yes', 'NO')}${vs.supported ? ` · smooth: ${vs.smooth ? 'yes' : 'no'} · hardware: ${vs.efficient ? 'yes' : 'no (software)'}` : ''}`]);
+  }
+  if (info.duration && item.size) rows.push(['Avg bitrate', `${(item.size * 8 / info.duration / 1e6).toFixed(1)} Mbps`]);
+  rows.push(['Audio', ai ? `${ai.name}${ai.cstr ? ` <code>${ai.cstr}</code>` : ''} · browser: ${tag(as, 'supported', 'NOT supported')}` : 'none'] );
+  $('info').innerHTML = rows.map(([k, val]) => `<tr><td>${k}</td><td>${val}</td></tr>`).join('');
+}
+
+function verdict(cls, html) { const e = $('verdict'); e.className = 'box ' + cls; e.innerHTML = html; }
+const mediaErr = { 1: 'ABORTED', 2: 'NETWORK', 3: 'DECODE: corrupt file or unsupported features', 4: 'SRC_NOT_SUPPORTED: container or codec not supported' };
+['loadstart', 'loadedmetadata', 'loadeddata', 'canplay', 'playing', 'pause', 'waiting', 'stalled', 'seeking', 'seeked', 'ended', 'error', 'emptied']
+  .forEach(ev => v.addEventListener(ev, () => {
+    log(ev + (ev === 'error' && v.error ? `  code=${v.error.code} ${mediaErr[v.error.code] || ''}` : ''));
+    if (ev === 'error') { S.runtimeBad = true; renderFix(); verdict('bad', `<b>The browser refused this file:</b> ${mediaErr[v.error.code] || v.error.code}. See "What to do" above.`); }
+  }));
+
+let timer, lastFrames = 0, lastT = 0, playStart = 0;
+async function run() {
+  clearInterval(timer); $('log').textContent = ''; t0 = performance.now(); lastFrames = lastT = 0; S.runtimeBad = false;
+  history.replaceState(null, '', '?v=' + $('which').value);
+  verdict('warn', 'Reading the file…'); $('info').innerHTML = ''; $('fix').style.display = 'none';
+  const item = await findVideo($('which').value);
+  if (!item) return verdict('bad', `No file found: add <code>videos/${$('which').value}.mp4</code> (or .webm / .mkv / .mov / .m4v).`);
+  S.item = item;
+  v.src = item.url; playStart = performance.now(); v.play().catch(e => log('play() rejected: ' + e.name));
+  try {
+    S.info = item.ext === 'mkv' || item.ext === 'webm' ? await parseMkv(item.url) : await parseMp4(item.url, item.size);
+    S.vs = S.info.video ? await videoSupport(S.info.video) : {};
+    S.as = S.info.audio ? audioSupported(S.info.audio) : true;
+    renderInfo(); renderFix();
+  } catch (e) {
+    S.info = null; log('parse failed: ' + e.message);
+    $('info').innerHTML = `<tr><td>Parse error</td><td>Couldn't read the container (${e.message}). Playback results below still apply.</td></tr>`;
+  }
+  verdict('warn', 'Testing playback…');
+  timer = setInterval(tick, 500);
+}
+
+function tick() {
+  const q = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality() : {}, now = performance.now();
+  const fps = lastT ? (q.totalVideoFrames - lastFrames) / ((now - lastT) / 1000) : 0;
+  lastFrames = q.totalVideoFrames || 0; lastT = now;
+  const buf = [...Array(v.buffered.length)].map((_, i) => `${v.buffered.start(i).toFixed(1)}-${v.buffered.end(i).toFixed(1)}`).join(', ');
+  $('stats').textContent =
+`currentTime   ${v.currentTime.toFixed(2)} / ${isFinite(v.duration) ? v.duration.toFixed(2) : '?'}
+readyState    ${v.readyState}  (4 = fine, <3 = not enough data)
+resolution    ${v.videoWidth} x ${v.videoHeight} ${v.videoWidth === 0 && v.readyState >= 1 ? ' <-- no video track decoded' : ''}
+buffered      ${buf || '-'}
+frames        ${q.totalVideoFrames} decoded, ${q.droppedVideoFrames} dropped
+decode rate   ${fps.toFixed(1)} fps`;
+  if (v.error || (now - playStart) < 4000) return;
+  const moving = v.currentTime > 0.5;
+  if (moving && v.videoWidth > 0 && q.totalVideoFrames > 10) {
+    const drop = 100 * q.droppedVideoFrames / q.totalVideoFrames;
+    drop > 5 ? verdict('warn', `<b>Plays, but drops ${drop.toFixed(0)}% of frames.</b> Likely software decoding. Check "Browser can decode → hardware" above.`)
+             : verdict('ok', `<b>Plays fine</b> in this browser (${v.videoWidth}×${v.videoHeight}).`);
+  } else if (moving) {
+    S.runtimeBad = true; renderFix();
+    verdict('bad', '<b>Audio plays but the video is not decoded.</b> The browser has no decoder for this video stream.');
+  } else if (v.readyState < 3) {
+    S.runtimeBad = true; renderFix();
+    verdict('bad', `<b>Stuck loading</b> (readyState ${v.readyState}). Playback never starts, which is what makes the comparison page fall out of sync.`);
+  } else verdict('warn', 'Not playing. Press play on the video itself.');
+}
+
+$('go').onclick = run; $('which').onchange = run;
+$('which').value = new URLSearchParams(location.search).get('v') === 'interpolated' ? 'interpolated' : 'original';
+run();
+</script>
+</div></body>
+</html>
